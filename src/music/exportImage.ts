@@ -1,4 +1,12 @@
+import { sanitizeFileName } from './io';
 import type { BarlineKind, RenderedNote, RenderedScore, ScoreDoc } from './types';
+
+interface NoteCoord {
+  x: number;
+  y: number;
+  lineIndex: number;
+  octaveDots: number;
+}
 
 /**
  * 纯 Canvas 2D 导出高清白底黑字 PNG 谱图（2× 清晰度，清爽干净！）
@@ -70,7 +78,7 @@ export function exportScoreToPng(doc: ScoreDoc, score: RenderedScore): void {
   ctx.fillText(`♩ = ${doc.bpm}`, padX + 4, 118);
 
   // 测量每个音符/连梁/小节线的宽度
-  const noteCoords = new Map<string, { x: number; y: number }>();
+  const noteCoords = new Map<string, NoteCoord>();
 
   const measureNoteWidth = (note: RenderedNote, insideBeam: boolean): number => {
     const base = note.showSharp ? 31 : 22;
@@ -129,6 +137,8 @@ export function exportScoreToPng(doc: ScoreDoc, score: RenderedScore): void {
     startX: number,
     centerY: number,
     drawOwnUnderline: boolean,
+    extraUnderlineStartLevel: number,
+    coordInfo: { lineIndex: number; drawScale: number; offsetX: number },
   ): number => {
     let cursor = startX;
     const accW = note.showSharp ? 10 : 0;
@@ -147,7 +157,12 @@ export function exportScoreToPng(doc: ScoreDoc, score: RenderedScore): void {
     ctx.textBaseline = 'middle';
     ctx.fillText(String(note.degree), digitCenterX, centerY);
 
-    noteCoords.set(note.id, { x: digitCenterX, y: centerY });
+    noteCoords.set(note.id, {
+      x: coordInfo.offsetX + digitCenterX * coordInfo.drawScale,
+      y: centerY,
+      lineIndex: coordInfo.lineIndex,
+      octaveDots: note.octaveDots,
+    });
 
     // 高音点
     if (note.octaveDots > 0) {
@@ -158,7 +173,7 @@ export function exportScoreToPng(doc: ScoreDoc, score: RenderedScore): void {
       }
     }
 
-    // 单音自己的下划线
+    // 单音自己的下划线，或连梁组内高阶音符（如 1/4拍 与 1/2拍 混组）的短减时线
     let lowDotY = centerY + 18;
     if (drawOwnUnderline && note.underlines > 0) {
       for (let u = 0; u < note.underlines; u++) {
@@ -170,6 +185,13 @@ export function exportScoreToPng(doc: ScoreDoc, score: RenderedScore): void {
       }
       lowDotY = centerY + 14 + note.underlines * 4 + 5;
     } else if (!drawOwnUnderline && note.underlines > 0) {
+      for (let u = extraUnderlineStartLevel; u < note.underlines; u++) {
+        ctx.beginPath();
+        ctx.lineWidth = 1.6;
+        ctx.moveTo(cursor + accW - 1, centerY + 13 + u * 4);
+        ctx.lineTo(cursor + accW + 17, centerY + 13 + u * 4);
+        ctx.stroke();
+      }
       lowDotY = centerY + 14 + note.underlines * 4 + 5;
     }
 
@@ -206,7 +228,7 @@ export function exportScoreToPng(doc: ScoreDoc, score: RenderedScore): void {
     return cursor;
   };
 
-  // 逐行绘制（自动等比缩放，保证每行稳稳铺在纸面内绝不裁边！）
+  // 逐行绘制（超宽行整体等比缩放，保证字形和连梁严格对齐且绝不裁边）
   const maxContentW = width - padX * 2;
   for (let li = 0; li < score.lines.length; li++) {
     const line = score.lines[li];
@@ -223,67 +245,111 @@ export function exportScoreToPng(doc: ScoreDoc, score: RenderedScore): void {
       }
     }
 
-    const xScale = rawW > maxContentW ? maxContentW / rawW : Math.min(1.18, maxContentW / Math.max(rawW, 1));
-    const finalW = rawW * xScale;
-    let x = padX + (rawW < maxContentW * 0.72 ? 0 : (maxContentW - finalW) / 2);
+    const drawScale = rawW > maxContentW ? maxContentW / rawW : 1;
+    const finalW = rawW * drawScale;
+    const offsetX = padX + (rawW < maxContentW * 0.72 ? 0 : (maxContentW - finalW) / 2);
+    const coordInfo = {
+      lineIndex: li,
+      drawScale,
+      offsetX,
+    };
 
     ctx.save();
+    ctx.translate(offsetX, centerY);
+    ctx.scale(drawScale, drawScale);
+
+    let x = 0;
     for (const seg of line.segments) {
       if (seg.kind === 'barline') {
-        drawBarline(seg.barline, x + (measureBarlineWidth(seg.barline) * xScale) / 2, centerY);
-        x += measureBarlineWidth(seg.barline) * xScale;
+        const bw = measureBarlineWidth(seg.barline);
+        drawBarline(seg.barline, x + bw / 2, 0);
+        x += bw;
       } else if (seg.kind === 'beam') {
         const beamStart = x;
-        const firstNote = seg.notes[0];
         let beamLineStartX = beamStart;
         let beamLineEndX = beamStart;
 
         for (let ni = 0; ni < seg.notes.length; ni++) {
           const nt = seg.notes[ni];
-          const w = measureNoteWidth(nt, true) * xScale;
+          const w = measureNoteWidth(nt, true);
           const accW = nt.showSharp ? 10 : 0;
           if (ni === 0) beamLineStartX = x + 1;
-          drawNoteGlyph(nt, x, centerY, false);
-          beamLineEndX = x + (accW + 17) * Math.min(1, xScale);
+          drawNoteGlyph(nt, x, 0, false, seg.beamLevel, {
+            ...coordInfo,
+            offsetX,
+          });
+          beamLineEndX = x + accW + 17;
           x += w;
         }
 
-        // 画一整根无缝连着的减时线！
-        const beamCount = Math.max(1, firstNote.underlines);
+        // 画一整根无缝连着的公共减时线（与 transpose.ts beamLevel 保持一致）
+        const beamCount = Math.max(1, seg.beamLevel);
         for (let u = 0; u < beamCount; u++) {
           ctx.beginPath();
           ctx.lineWidth = 1.8;
-          ctx.moveTo(beamLineStartX, centerY + 13 + u * 4);
-          ctx.lineTo(beamLineEndX, centerY + 13 + u * 4);
+          ctx.moveTo(beamLineStartX, 13 + u * 4);
+          ctx.lineTo(beamLineEndX, 13 + u * 4);
           ctx.stroke();
         }
-        x += 8 * xScale;
+        x += 8;
       } else {
-        drawNoteGlyph(seg, x, centerY, true);
-        x += measureNoteWidth(seg, false) * xScale;
+        drawNoteGlyph(seg, x, 0, true, 0, {
+          ...coordInfo,
+          offsetX,
+        });
+        x += measureNoteWidth(seg, false);
       }
     }
     ctx.restore();
+
+    // 修正跨行弧线记录的 y 坐标（局部坐标原点为 centerY）
+    for (const nt of line.notes) {
+      const c = noteCoords.get(nt.id);
+      if (c) c.y = centerY;
+    }
   }
 
-  // 绘制圆滑/延音弧线
+  // 绘制圆滑/延音弧线（避让高音点，并支持跨行半弧）
+  const topOffset = (octaveDots: number) =>
+    octaveDots > 0 ? 16 + octaveDots * 6 + 4 : 16;
+
   ctx.strokeStyle = '#111111';
   ctx.lineWidth = 1.4;
   for (const nt of score.allNotes) {
     if (!nt.slurToId) continue;
     const from = noteCoords.get(nt.id);
     const to = noteCoords.get(nt.slurToId);
-    if (!from || !to || Math.abs(from.y - to.y) > 10) continue;
-    const midX = (from.x + to.x) / 2;
-    const peakY = Math.min(from.y, to.y) - 34;
-    ctx.beginPath();
-    ctx.moveTo(from.x, from.y - 16);
-    ctx.quadraticCurveTo(midX, peakY, to.x, to.y - 16);
-    ctx.stroke();
+    if (!from || !to) continue;
+
+    const y1 = from.y - topOffset(from.octaveDots);
+    const y2 = to.y - topOffset(to.octaveDots);
+
+    if (from.lineIndex === to.lineIndex) {
+      const midX = (from.x + to.x) / 2;
+      const arcLift = Math.min(24, Math.max(16, (to.x - from.x) * 0.2));
+      const peakY = Math.min(y1, y2) - arcLift;
+      ctx.beginPath();
+      ctx.moveTo(from.x, y1);
+      ctx.quadraticCurveTo(midX, peakY, to.x, y2);
+      ctx.stroke();
+    } else {
+      // 跨行弧线：柔和的右出半弧与左入半弧，不贴边竖折
+      const outEndX = Math.min(width - 16, from.x + 28);
+      ctx.beginPath();
+      ctx.moveTo(from.x, y1);
+      ctx.quadraticCurveTo((from.x + outEndX) / 2, y1 - 12, outEndX, y1 - 2);
+      ctx.stroke();
+
+      const inStartX = Math.max(16, to.x - 28);
+      ctx.beginPath();
+      ctx.moveTo(inStartX, y2 - 2);
+      ctx.quadraticCurveTo((inStartX + to.x) / 2, y2 - 12, to.x, y2);
+      ctx.stroke();
+    }
   }
 
   const link = document.createElement('a');
-  link.download = `${(doc.title.trim() || '半音阶口琴谱').replace(/[\\/:*?"<>|]/g, '_')}.png`;
+  link.download = `${sanitizeFileName(doc.title)}.png`;
   link.href = canvas.toDataURL('image/png');
   link.click();
 }

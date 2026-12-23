@@ -1,4 +1,4 @@
-import type { BarlineKind, RenderedNote, RenderedScore, ScoreDoc, ScoreItem, ScoreLine, ScoreNote } from './types';
+import type { BarlineKind, ScoreDoc, ScoreLine, ScoreNote } from './types';
 
 let seq = 1;
 const nid = (prefix: string) => `${prefix}-${seq++}`;
@@ -157,15 +157,4 @@ export function createEmptyDoc(): ScoreDoc {
 
 export function cloneDoc(doc: ScoreDoc): ScoreDoc {
   return JSON.parse(JSON.stringify(doc)) as ScoreDoc;
-}
-
-export function ensureUniqueIds(item: ScoreItem): ScoreItem {
-  return { ...item, id: `${item.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` };
-}
-
-export function findNotePosition(
-  score: RenderedScore,
-  noteId: string,
-): RenderedNote | undefined {
-  return score.allNotes.find((x) => x.id === noteId);
 }

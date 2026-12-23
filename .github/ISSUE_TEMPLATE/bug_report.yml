@@ -1,0 +1,32 @@
+name: 问题反馈
+description: 报告转谱、排版、试听或导出异常
+labels: [bug]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 发生了什么？预期结果是什么？
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 选择原调 ...
+        2. 录入音符 ...
+        3. 点击 ...
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 环境信息
+      placeholder: 浏览器版本 / 操作系统（如 Chrome 131 / Windows 11）
+  - type: textarea
+    id: sample
+    attributes:
+      label: 相关曲谱 JSON（可选）
+      description: 可在「我的谱子」→「导出」获取 JSON，请勿包含受版权保护或敏感内容
+      render: json

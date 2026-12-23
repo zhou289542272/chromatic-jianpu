@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { isBuiltinSample } from '../music/samples';
 import type { ScoreDoc } from '../music/types';
 
@@ -10,6 +10,8 @@ interface LibraryModalProps {
   onSelect: (id: string) => void;
   onCreateNew: () => void;
   onDelete: (id: string) => void;
+  onExportJson: (doc: ScoreDoc) => void;
+  onImportJsonText: (text: string) => boolean;
 }
 
 export function LibraryModal({
@@ -20,10 +22,39 @@ export function LibraryModal({
   onSelect,
   onCreateNew,
   onDelete,
+  onExportJson,
+  onImportJsonText,
 }: LibraryModalProps) {
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setConfirmId(null);
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      if (onImportJsonText(text)) {
+        onClose();
+      }
+    } catch {
+      onImportJsonText('');
+    }
+  };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -35,9 +66,23 @@ export function LibraryModal({
           </button>
         </div>
 
-        <button type="button" className="btn-solid modal-new-btn" onClick={onCreateNew}>
-          + 新建一首空白谱
-        </button>
+        <div className="modal-actions-row">
+          <button type="button" className="btn-solid" onClick={onCreateNew}>
+            + 新建空白谱
+          </button>
+          <button type="button" className="btn-outline" onClick={() => fileInputRef.current?.click()}>
+            导入 JSON
+          </button>
+          <input
+            ref={fileInputRef}
+            id="import-json-input"
+            name="importJson"
+            type="file"
+            accept=".json,application/json"
+            hidden
+            onChange={handleFileChange}
+          />
+        </div>
 
         <div className="modal-list">
           {items.map((item) => {
@@ -61,6 +106,14 @@ export function LibraryModal({
                   <span className="modal-item-sub">
                     {item.sourceKey === 'C' ? '1=C' : `原调 1=${item.sourceKey} → 1=C`} · {item.timeSignature}
                   </span>
+                </button>
+                <button
+                  type="button"
+                  className="modal-export"
+                  title="导出 JSON 备份文件"
+                  onClick={() => onExportJson(item)}
+                >
+                  导出
                 </button>
                 {!builtin && (
                   <button

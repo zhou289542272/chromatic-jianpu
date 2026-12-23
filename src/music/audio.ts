@@ -4,6 +4,84 @@ function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
+export interface PlayEvent {
+  midi: number;
+  startSec: number;
+  durationSec: number;
+  /** 本次发声覆盖的音符 ID 列表（同音延音链会合并为一次不断开的发声） */
+  noteIds: string[];
+}
+
+/**
+ * 把渲染音符序列转换为待调度的发声事件：
+ * - 若两个相邻有音高音符通过 slurToId 相连且音高完全一致，则合并为一次不断开的延音
+ * - 若弧线连接的是不同音高，则仅拉长时值占比至 0.98 做连奏衔接
+ */
+export function buildPlayEvents(
+  notes: RenderedNote[],
+  bpm: number,
+  startFromId?: string | null,
+): { events: PlayEvent[]; targetNotes: RenderedNote[]; originBeat: number; totalBeats: number; secPerBeat: number } {
+  const startIdx = startFromId ? notes.findIndex((n) => n.id === startFromId) : 0;
+  const targetNotes = startIdx > 0 ? notes.slice(startIdx) : notes;
+  const secPerBeat = 60 / Math.max(30, bpm);
+
+  if (targetNotes.length === 0) {
+    return { events: [], targetNotes: [], originBeat: 0, totalBeats: 0, secPerBeat };
+  }
+
+  const originBeat = targetNotes[0].startBeat;
+  const last = targetNotes[targetNotes.length - 1];
+  const totalBeats = last.startBeat + last.beats - originBeat;
+  const events: PlayEvent[] = [];
+
+  let i = 0;
+  while (i < targetNotes.length) {
+    const cur = targetNotes[i];
+    if (cur.kind !== 'note' || cur.midi === null) {
+      i += 1;
+      continue;
+    }
+
+    let endIdx = i;
+    let totalDurBeats = cur.beats;
+    const noteIds = [cur.id];
+
+    // 向后吸收同音高且相邻的延音弧线链
+    while (endIdx + 1 < targetNotes.length) {
+      const tail = targetNotes[endIdx];
+      const next = targetNotes[endIdx + 1];
+      if (
+        tail.slurToId === next.id &&
+        next.kind === 'note' &&
+        next.midi === cur.midi
+      ) {
+        totalDurBeats += next.beats;
+        noteIds.push(next.id);
+        endIdx += 1;
+      } else {
+        break;
+      }
+    }
+
+    const tailNote = targetNotes[endIdx];
+    const nextAfterTail = endIdx + 1 < targetNotes.length ? targetNotes[endIdx + 1] : null;
+    const isLegatoSlur = Boolean(nextAfterTail && tailNote.slurToId === nextAfterTail.id && nextAfterTail.kind === 'note');
+    const ratio = isLegatoSlur ? 0.98 : 0.92;
+
+    events.push({
+      midi: cur.midi,
+      startSec: (cur.startBeat - originBeat) * secPerBeat,
+      durationSec: Math.max(0.08, totalDurBeats * secPerBeat * ratio),
+      noteIds,
+    });
+
+    i = endIdx + 1;
+  }
+
+  return { events, targetNotes, originBeat, totalBeats, secPerBeat };
+}
+
 /** 轻量柔和的口琴感试听引擎（零外部音频文件） */
 export class SimpleAudioPlayer {
   private ctx: AudioContext | null = null;
@@ -110,28 +188,22 @@ export class SimpleAudioPlayer {
     startFromId?: string | null,
   ): void {
     this.stop();
-    const startIdx = startFromId ? notes.findIndex((n) => n.id === startFromId) : 0;
-    const targetNotes = startIdx > 0 ? notes.slice(startIdx) : notes;
+    const { events, targetNotes, originBeat, totalBeats, secPerBeat } = buildPlayEvents(
+      notes,
+      bpm,
+      startFromId,
+    );
     if (targetNotes.length === 0) {
       onEnd();
       return;
     }
 
     const ctx = this.ensureCtx();
-    const secPerBeat = 60 / Math.max(30, bpm);
     const origin = ctx.currentTime + 0.06;
-    const originBeat = targetNotes[0].startBeat;
-    const totalBeats =
-      targetNotes[targetNotes.length - 1].startBeat +
-      targetNotes[targetNotes.length - 1].beats -
-      originBeat;
     this.playing = true;
 
-    for (const note of targetNotes) {
-      if (note.kind === 'note' && note.midi !== null) {
-        const t = origin + (note.startBeat - originBeat) * secPerBeat;
-        this.scheduleNote(ctx, note.midi, t, Math.max(0.08, note.beats * secPerBeat * 0.92));
-      }
+    for (const ev of events) {
+      this.scheduleNote(ctx, ev.midi, origin + ev.startSec, ev.durationSec);
     }
 
     let lastId: string | null = null;

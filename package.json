@@ -1,11 +1,32 @@
 {
   "name": "chromatic-jianpu",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "description": "12孔 C 调半音阶口琴纯白底 # 固定调简谱转写、排版、试听与导出工具",
   "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zhou289542272/chromatic-jianpu.git"
+  },
+  "homepage": "https://github.com/zhou289542272/chromatic-jianpu",
+  "bugs": {
+    "url": "https://github.com/zhou289542272/chromatic-jianpu/issues"
+  },
+  "keywords": [
+    "chromatic-harmonica",
+    "harmonica",
+    "jianpu",
+    "numbered-musical-notation",
+    "sheet-music",
+    "transpose",
+    "react",
+    "typescript",
+    "vite"
+  ],
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run"

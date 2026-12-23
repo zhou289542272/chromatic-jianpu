@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { BARLINE_OPTIONS, TIME_SIG_OPTIONS } from '../music/io';
 import { KEY_OPTIONS } from '../music/transpose';
-import type { KeySignature, ScoreDoc, ScoreNote } from '../music/types';
+import type { BarlineKind, KeySignature, ScoreBarline, ScoreDoc, ScoreNote } from '../music/types';
 
 interface KeypadEditorProps {
   doc: ScoreDoc;
@@ -9,10 +10,12 @@ interface KeypadEditorProps {
   canUndo: boolean;
   canRedo: boolean;
   selectedNote: ScoreNote | null;
+  selectedBarline: ScoreBarline | null;
   slurStartId: string | null;
   onUpdateDoc: (patch: Partial<ScoreDoc>) => void;
   onAddNote: (degree: number) => void;
   onAddBarline: () => void;
+  onChangeBarlineKind: (kind: BarlineKind) => void;
   onNewLine: () => void;
   onDeleteSelected: () => void;
   onModifySelected: (updater: (note: ScoreNote) => ScoreNote) => void;
@@ -25,7 +28,13 @@ interface KeypadEditorProps {
   onClearScore: () => void;
 }
 
-const TIME_SIGS = ['4/4', '3/4', '2/4', '6/8'];
+const BARLINE_LABELS: Record<BarlineKind, string> = {
+  '|': '单线 |',
+  '||': '双线 ||',
+  '|:': '反复起 |:',
+  ':|': '反复止 :|',
+  '|]': '终止 |]',
+};
 
 /** 零术语傻瓜大按钮录谱键盘：不用背任何符号，点数字就出纯白底 # 固定调简谱 */
 export function KeypadEditor({
@@ -35,10 +44,12 @@ export function KeypadEditor({
   canUndo,
   canRedo,
   selectedNote,
+  selectedBarline,
   slurStartId,
   onUpdateDoc,
   onAddNote,
   onAddBarline,
+  onChangeBarlineKind,
   onNewLine,
   onDeleteSelected,
   onModifySelected,
@@ -51,8 +62,13 @@ export function KeypadEditor({
   onClearScore,
 }: KeypadEditorProps) {
   const [confirmClear, setConfirmClear] = useState(false);
+  const [bpmDraft, setBpmDraft] = useState(String(doc.bpm));
   const hasNote = Boolean(selectedNote && selectedNote.kind === 'note');
   const editable = !isLocked;
+
+  useEffect(() => {
+    setBpmDraft(String(doc.bpm));
+  }, [doc.bpm]);
 
   return (
     <aside className="keypad-panel no-print" aria-label="录谱小键盘">
@@ -134,7 +150,7 @@ export function KeypadEditor({
               disabled={isLocked}
               onChange={(e) => onUpdateDoc({ timeSignature: e.target.value })}
             >
-              {TIME_SIGS.map((sig) => (
+              {TIME_SIG_OPTIONS.map((sig) => (
                 <option key={sig} value={sig}>
                   {sig}
                 </option>
@@ -149,20 +165,35 @@ export function KeypadEditor({
               type="number"
               min={40}
               max={200}
-              value={doc.bpm}
+              value={bpmDraft}
               disabled={isLocked}
               onChange={(e) => {
-                const v = Number(e.target.value);
-                if (!Number.isNaN(v)) onUpdateDoc({ bpm: Math.max(40, Math.min(200, v)) });
+                const raw = e.target.value;
+                setBpmDraft(raw);
+                if (raw.trim() === '') return;
+                const v = Number(raw);
+                if (Number.isFinite(v) && v >= 40 && v <= 200) {
+                  onUpdateDoc({ bpm: Math.round(v) });
+                }
+              }}
+              onBlur={() => {
+                const v = Number(bpmDraft);
+                const clamped = Number.isFinite(v) && bpmDraft.trim() !== ''
+                  ? Math.max(40, Math.min(200, Math.round(v)))
+                  : doc.bpm;
+                setBpmDraft(String(clamped));
+                if (clamped !== doc.bpm) onUpdateDoc({ bpm: clamped });
               }}
             />
           </label>
         </div>
 
-        {doc.sourceKey !== 'C' && (
-          <div className="kp-smart-row">
-            <label className="kp-check">
+        <div className="kp-smart-row">
+          {doc.sourceKey !== 'C' && (
+            <label className="kp-check" htmlFor="kp-smart-spell">
               <input
+                id="kp-smart-spell"
+                name="smartSlideSpell"
                 type="checkbox"
                 checked={doc.smartSlideSpell}
                 disabled={isLocked}
@@ -170,26 +201,40 @@ export function KeypadEditor({
               />
               <span>顺手推键（把挨着 # 的 4/1 自动写成 #3/#7）</span>
             </label>
-            <div className="kp-oct-btns">
-              <button
-                type="button"
-                className="kp-mini-btn"
-                disabled={isLocked}
-                onClick={() => onUpdateDoc({ octaveShift: Math.max(-2, doc.octaveShift - 1) })}
-              >
-                整体降一点
-              </button>
-              <button
-                type="button"
-                className="kp-mini-btn"
-                disabled={isLocked}
-                onClick={() => onUpdateDoc({ octaveShift: Math.min(2, doc.octaveShift + 1) })}
-              >
-                整体升一点
-              </button>
-            </div>
+          )}
+          <div className="kp-oct-btns">
+            <button
+              type="button"
+              className="kp-mini-btn"
+              disabled={isLocked || doc.octaveShift <= -2}
+              onClick={() => onUpdateDoc({ octaveShift: Math.max(-2, doc.octaveShift - 1) })}
+            >
+              整体降一点
+            </button>
+            <button
+              type="button"
+              className="kp-mini-btn"
+              disabled={isLocked || doc.octaveShift >= 2}
+              onClick={() => onUpdateDoc({ octaveShift: Math.min(2, doc.octaveShift + 1) })}
+            >
+              整体升一点
+            </button>
           </div>
-        )}
+          {doc.octaveShift !== 0 && (
+            <div className="kp-oct-status">
+              <span>当前整体偏移：{doc.octaveShift > 0 ? `+${doc.octaveShift}` : doc.octaveShift} 个八度</span>
+              {editable && (
+                <button
+                  type="button"
+                  className="kp-oct-reset"
+                  onClick={() => onUpdateDoc({ octaveShift: 0 })}
+                >
+                  归零
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </section>
 
       {/* 大按钮数字键盘 */}
@@ -241,10 +286,28 @@ export function KeypadEditor({
             ? '点任意音符试听并设起点，点顶部「从这听」往后播'
             : slurStartId
               ? '再点右边一个音符，画上圆滑弧线（再点「弧线」取消）'
-              : selectedNote
-                ? '已选中音符：点下面按钮改它，或点数字往后接'
-                : '点数字出音，右边自动转成 1=C 带 # 谱'}
+              : selectedBarline
+                ? '已选中小节线：可在下方切换样式，或继续点数字往后接'
+                : selectedNote
+                  ? '已选中音符：点下面按钮改它，或点数字往后接'
+                  : '点数字出音，右边自动转成 1=C 带 # 谱'}
         </div>
+
+        {editable && selectedBarline && (
+          <div className="kp-barline-picker" role="group" aria-label="切换小节线样式">
+            {BARLINE_OPTIONS.map((kind) => (
+              <button
+                key={kind}
+                type="button"
+                className={`kp-mini-btn ${selectedBarline.barline === kind ? 'is-selected' : ''}`}
+                aria-pressed={selectedBarline.barline === kind}
+                onClick={() => onChangeBarlineKind(kind)}
+              >
+                {BARLINE_LABELS[kind]}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* 第 1 组：数字 1~7 + 0 */}
         <div className="kp-grid-4">
@@ -275,6 +338,7 @@ export function KeypadEditor({
           <button
             type="button"
             className={`kp-key ${editable && hasNote && selectedNote?.accidental === 1 ? 'is-active' : ''}`}
+            aria-pressed={Boolean(editable && hasNote && selectedNote?.accidental === 1)}
             disabled={isLocked || !hasNote}
             onClick={() =>
               onModifySelected((note) => ({
@@ -289,6 +353,7 @@ export function KeypadEditor({
           <button
             type="button"
             className={`kp-key ${editable && hasNote && selectedNote?.accidental === -1 ? 'is-active' : ''}`}
+            aria-pressed={Boolean(editable && hasNote && selectedNote?.accidental === -1)}
             disabled={isLocked || !hasNote}
             onClick={() =>
               onModifySelected((note) => ({
@@ -303,6 +368,7 @@ export function KeypadEditor({
           <button
             type="button"
             className={`kp-key ${editable && hasNote && (selectedNote?.octave ?? 0) > 0 ? 'is-active' : ''}`}
+            aria-pressed={Boolean(editable && hasNote && (selectedNote?.octave ?? 0) > 0)}
             disabled={isLocked || !hasNote}
             onClick={() =>
               onModifySelected((note) => ({
@@ -316,6 +382,7 @@ export function KeypadEditor({
           <button
             type="button"
             className={`kp-key ${editable && hasNote && (selectedNote?.octave ?? 0) < 0 ? 'is-active' : ''}`}
+            aria-pressed={Boolean(editable && hasNote && (selectedNote?.octave ?? 0) < 0)}
             disabled={isLocked || !hasNote}
             onClick={() =>
               onModifySelected((note) => ({
@@ -328,11 +395,23 @@ export function KeypadEditor({
           </button>
         </div>
 
-        {/* 第 3 组：拍子与时长 */}
-        <div className="kp-grid-5">
+        {/* 第 3 组：拍子与时长（两行三列，按钮宽敞不挤字） */}
+        <div className="kp-grid-3">
+          <button
+            type="button"
+            className={`kp-key ${editable && selectedNote?.underlines === 0 && selectedNote.dashes === 0 && selectedNote.dots === 0 ? 'is-active' : ''}`}
+            aria-pressed={Boolean(editable && selectedNote?.underlines === 0 && selectedNote.dashes === 0 && selectedNote.dots === 0)}
+            disabled={isLocked || !selectedNote}
+            onClick={() =>
+              onModifySelected((note) => ({ ...note, underlines: 0, dots: 0, dashes: 0 }))
+            }
+          >
+            一拍
+          </button>
           <button
             type="button"
             className={`kp-key ${editable && selectedNote?.underlines === 1 ? 'is-active' : ''}`}
+            aria-pressed={Boolean(editable && selectedNote?.underlines === 1)}
             disabled={isLocked || !selectedNote}
             onClick={() =>
               onModifySelected((note) => ({
@@ -346,13 +425,19 @@ export function KeypadEditor({
           </button>
           <button
             type="button"
-            className={`kp-key ${editable && selectedNote?.underlines === 0 && selectedNote.dashes === 0 && selectedNote.dots === 0 ? 'is-active' : ''}`}
+            className={`kp-key ${editable && selectedNote?.underlines === 2 ? 'is-active' : ''}`}
+            aria-pressed={Boolean(editable && selectedNote?.underlines === 2)}
             disabled={isLocked || !selectedNote}
             onClick={() =>
-              onModifySelected((note) => ({ ...note, underlines: 0, dots: 0, dashes: 0 }))
+              onModifySelected((note) => ({
+                ...note,
+                underlines: note.underlines === 2 ? 0 : 2,
+                dashes: note.underlines === 2 ? note.dashes : 0,
+              }))
             }
+            title="四分之一拍（双下划线，十六分音符）"
           >
-            一拍
+            1/4拍 =
           </button>
           <button
             type="button"
@@ -370,6 +455,7 @@ export function KeypadEditor({
           <button
             type="button"
             className={`kp-key ${editable && selectedNote?.dots ? 'is-active' : ''}`}
+            aria-pressed={Boolean(editable && selectedNote?.dots)}
             disabled={isLocked || !selectedNote}
             onClick={() =>
               onModifySelected((note) => ({ ...note, dots: note.dots ? 0 : 1 }))
@@ -380,6 +466,7 @@ export function KeypadEditor({
           <button
             type="button"
             className={`kp-key ${editable && slurStartId ? 'is-active' : ''}`}
+            aria-pressed={Boolean(editable && slurStartId)}
             disabled={isLocked || !hasNote}
             onClick={onToggleSlur}
             title="点一下再点后面的音符，就能连上一条弧线"
@@ -396,7 +483,13 @@ export function KeypadEditor({
           <button type="button" className="kp-key kp-key-sub" disabled={isLocked} onClick={onNewLine}>
             换行 ↵
           </button>
-          <button type="button" className="kp-key kp-key-del" disabled={isLocked} onClick={onDeleteSelected}>
+          <button
+            type="button"
+            className="kp-key kp-key-del"
+            disabled={isLocked}
+            onClick={onDeleteSelected}
+            title="删除选中项或最后一个音符（Backspace / Delete）"
+          >
             删一个
           </button>
         </div>

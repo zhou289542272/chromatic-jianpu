@@ -1,0 +1,21 @@
+name: 功能建议
+description: 提出新功能或体验改进想法
+labels: [enhancement]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 希望解决什么问题
+      description: 描述你在使用半音阶口琴转谱或排版时遇到的痛点
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议方案
+      description: 你希望界面或转换逻辑怎样改进？
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充说明（可选）
+      description: 相关记谱习惯参考或截图链接

@@ -4,6 +4,7 @@ import { LibraryModal } from './components/LibraryModal';
 import { ScorePaper } from './components/ScorePaper';
 import { SimpleAudioPlayer } from './music/audio';
 import { exportScoreToPng } from './music/exportImage';
+import { exportScoreToJsonFile, normalizeScoreDoc, parseScoreFromJson } from './music/io';
 import {
   cloneDoc,
   createEmptyDoc,
@@ -12,7 +13,7 @@ import {
   isBuiltinSample,
 } from './music/samples';
 import { convertScore, noteToMidi } from './music/transpose';
-import type { RenderedNote, ScoreDoc, ScoreItem, ScoreNote } from './music/types';
+import type { BarlineKind, RenderedNote, ScoreDoc, ScoreItem, ScoreNote } from './music/types';
 
 const STORE_KEY = 'chromatic-jianpu.simple.v2';
 const ACTIVE_KEY = 'chromatic-jianpu.simple.active.v2';
@@ -21,7 +22,7 @@ const MAX_HISTORY = 50;
 /**
  * 加载本地曲谱：
  * - 内置示范谱（sample-*）每次加载一律以源码干净原版为准，防止被误触改坏后回不去
- * - 用户自己新建/复制的谱子（非 sample-*）完整保留
+ * - 用户自己新建/复制/导入的谱子（非 sample-*）经 normalizeScoreDoc 校验后完整保留
  */
 function loadDocs(): ScoreDoc[] {
   const builtins = createSampleDocs();
@@ -29,11 +30,18 @@ function loadDocs(): ScoreDoc[] {
   try {
     const raw = localStorage.getItem(STORE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as ScoreDoc[];
+      const parsed = JSON.parse(raw) as unknown;
       if (Array.isArray(parsed)) {
-        userDocs = parsed.filter(
-          (d) => d && typeof d.id === 'string' && !isBuiltinSample(d.id) && Array.isArray(d.lines),
-        );
+        userDocs = parsed
+          .filter(
+            (d) =>
+              d &&
+              typeof d === 'object' &&
+              typeof (d as { id?: unknown }).id === 'string' &&
+              !isBuiltinSample((d as { id: string }).id),
+          )
+          .map((d) => normalizeScoreDoc(d))
+          .filter((d): d is ScoreDoc => d !== null);
       }
     }
   } catch {
@@ -120,17 +128,20 @@ export function App() {
   /**
    * 修改当前谱子并自动压入撤销栈（锁定状态下拒绝修改，严防误触）
    */
-  const commitDocEdit = (mutator: (doc: ScoreDoc) => ScoreDoc) => {
-    if (isLocked) return;
-    if (isPlaying) stopPlay();
-    const snapshot = cloneDoc(activeDoc);
-    const updated: ScoreDoc = { ...mutator(cloneDoc(activeDoc)), updatedAt: Date.now() };
-    setHistory((prev) => ({
-      past: [...prev.past.slice(-(MAX_HISTORY - 1)), snapshot],
-      future: [],
-    }));
-    setDocs((prev) => prev.map((d) => (d.id === activeDoc.id ? updated : d)));
-  };
+  const commitDocEdit = useCallback(
+    (mutator: (doc: ScoreDoc) => ScoreDoc) => {
+      if (isLocked) return;
+      if (isPlaying) stopPlay();
+      const snapshot = cloneDoc(activeDoc);
+      const updated: ScoreDoc = { ...mutator(cloneDoc(activeDoc)), updatedAt: Date.now() };
+      setHistory((prev) => ({
+        past: [...prev.past.slice(-(MAX_HISTORY - 1)), snapshot],
+        future: [],
+      }));
+      setDocs((prev) => prev.map((d) => (d.id === activeDoc.id ? updated : d)));
+    },
+    [activeDoc, isLocked, isPlaying, stopPlay],
+  );
 
   const handleUndo = useCallback(() => {
     if (isLocked || history.past.length === 0) return;
@@ -162,28 +173,9 @@ export function App() {
     showToast('已重做');
   }, [activeDoc, history, isLocked, showToast, stopPlay]);
 
-  // 键盘快捷键 Ctrl+Z 撤销 / Ctrl+Y 或 Ctrl+Shift+Z 重做（文本框内交回浏览器原生）
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        e.preventDefault();
-        handleRedo();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo]);
-
   const selectedEntry = findItemById(activeDoc, selectedId);
   const selectedNote = selectedEntry && selectedEntry.item.kind !== 'barline' ? selectedEntry.item : null;
+  const selectedBarline = selectedEntry && selectedEntry.item.kind === 'barline' ? selectedEntry.item : null;
 
   const insertItem = (newItem: ScoreItem) => {
     if (isLocked) return;
@@ -228,6 +220,23 @@ export function App() {
     });
   };
 
+  const handleChangeBarlineKind = (kind: BarlineKind) => {
+    if (isLocked || !selectedBarline) return;
+    commitDocEdit((doc) => {
+      const loc = findItemById(doc, selectedBarline.id);
+      if (loc && loc.item.kind === 'barline') {
+        loc.item.barline = kind;
+      }
+      return doc;
+    });
+  };
+
+  const handleSelectBarline = (barlineId: string) => {
+    if (isLocked) return;
+    setSlurStartId(null);
+    setSelectedId((prev) => (prev === barlineId ? null : barlineId));
+  };
+
   const handleNewLine = () => {
     if (isLocked) return;
     const newLineId = `l-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
@@ -241,35 +250,96 @@ export function App() {
     showToast('已换行，接着点数字就会写在新一行');
   };
 
-  const handleDeleteSelected = () => {
+  const handleDeleteSelected = useCallback(() => {
     if (isLocked) return;
     let nextSelected: string | null = null;
     commitDocEdit((doc) => {
+      let deletedId: string | null = null;
       if (selectedId) {
         const loc = findItemById(doc, selectedId);
         if (loc) {
           const line = doc.lines[loc.lineIndex];
+          deletedId = loc.item.id;
           line.items.splice(loc.itemIndex, 1);
           nextSelected = (line.items[loc.itemIndex - 1] ?? line.items[loc.itemIndex])?.id ?? null;
           if (line.items.length === 0 && doc.lines.length > 1) {
             doc.lines.splice(loc.lineIndex, 1);
           }
-          return doc;
+        }
+      } else {
+        for (let li = doc.lines.length - 1; li >= 0; li--) {
+          if (doc.lines[li].items.length > 0) {
+            const removed = doc.lines[li].items.pop();
+            deletedId = removed?.id ?? null;
+            if (doc.lines[li].items.length === 0 && doc.lines.length > 1) {
+              doc.lines.splice(li, 1);
+            }
+            break;
+          }
         }
       }
-      for (let li = doc.lines.length - 1; li >= 0; li--) {
-        if (doc.lines[li].items.length > 0) {
-          doc.lines[li].items.pop();
-          if (doc.lines[li].items.length === 0 && doc.lines.length > 1) {
-            doc.lines.splice(li, 1);
+
+      // 同步清理指向已删除音符的残留弧线引用
+      if (deletedId) {
+        for (const line of doc.lines) {
+          for (const item of line.items) {
+            if (item.kind !== 'barline' && item.slurToId === deletedId) {
+              item.slurToId = undefined;
+            }
           }
-          break;
         }
       }
       return doc;
     });
     setSelectedId(nextSelected);
-  };
+    setSlurStartId(null);
+  }, [commitDocEdit, isLocked, selectedId]);
+
+  // 键盘快捷键：Ctrl+Z 撤销 / Ctrl+Y 或 Ctrl+Shift+Z 重做 / Delete 删除选中项 / Space 试听停播
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inField = Boolean(
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT'),
+      );
+      if (inField) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+      } else if ((e.key === 'Backspace' || e.key === 'Delete') && !isLocked && selectedId && !libraryOpen) {
+        e.preventDefault();
+        handleDeleteSelected();
+      } else if (
+        e.code === 'Space' &&
+        !libraryOpen &&
+        !(target && (target.tagName === 'BUTTON' || target.tagName === 'A'))
+      ) {
+        e.preventDefault();
+        if (isPlaying) {
+          stopPlay();
+        } else if (rendered.allNotes.length > 0) {
+          setIsPlaying(true);
+          playerRef.current?.playAll(
+            rendered.allNotes,
+            activeDoc.bpm,
+            (id) => setPlayingId(id),
+            () => {
+              setIsPlaying(false);
+              setPlayingId(null);
+            },
+            null,
+          );
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeDoc.bpm, handleDeleteSelected, handleRedo, handleUndo, isLocked, isPlaying, libraryOpen, rendered.allNotes, selectedId, stopPlay]);
 
   const handleModifySelected = (updater: (note: ScoreNote) => ScoreNote) => {
     if (isLocked || !selectedId) return;
@@ -441,6 +511,29 @@ export function App() {
     showToast('已保存高清白底谱图');
   };
 
+  const handleExportJson = (doc: ScoreDoc) => {
+    exportScoreToJsonFile(doc);
+    showToast(`已导出《${doc.title.trim() || '未命名曲谱'}》备份文件`);
+  };
+
+  const handleImportJsonText = (text: string): boolean => {
+    if (!text) {
+      showToast('读取文件失败，请重试');
+      return false;
+    }
+    const result = parseScoreFromJson(text);
+    if (!result.ok) {
+      showToast(result.error);
+      return false;
+    }
+    stopPlay();
+    clearSelectionAndHistory();
+    setDocs((prev) => [...prev, result.doc]);
+    setActiveId(result.doc.id);
+    showToast(`已导入《${result.doc.title.trim() || '未命名曲谱'}》`);
+    return true;
+  };
+
   return (
     <div className="app-shell">
       <header className="topbar no-print">
@@ -484,10 +577,12 @@ export function App() {
           canUndo={history.past.length > 0}
           canRedo={history.future.length > 0}
           selectedNote={selectedNote}
+          selectedBarline={selectedBarline}
           slurStartId={slurStartId}
           onUpdateDoc={(patch) => commitDocEdit((doc) => ({ ...doc, ...patch }))}
           onAddNote={handleAddNote}
           onAddBarline={handleAddBarline}
+          onChangeBarlineKind={handleChangeBarlineKind}
           onNewLine={handleNewLine}
           onDeleteSelected={handleDeleteSelected}
           onModifySelected={handleModifySelected}
@@ -504,11 +599,13 @@ export function App() {
           <ScorePaper
             doc={activeDoc}
             score={rendered}
+            readonly={isLocked}
             selectedId={isLocked ? null : selectedId}
             playStartId={hasValidPlayStart ? playStartId : null}
             playingId={playingId}
             slurStartId={isLocked ? null : slurStartId}
             onSelectNote={handleSelectNote}
+            onSelectBarline={handleSelectBarline}
             onSelectLineEnd={handleSelectLineEnd}
           />
         </section>
@@ -526,6 +623,8 @@ export function App() {
         }}
         onCreateNew={handleCreateNew}
         onDelete={handleDeleteDoc}
+        onExportJson={handleExportJson}
+        onImportJsonText={handleImportJsonText}
       />
 
       {toast && <div className="toast no-print">{toast}</div>}

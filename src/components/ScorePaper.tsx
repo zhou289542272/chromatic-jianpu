@@ -4,11 +4,13 @@ import type { BarlineKind, RenderedNote, RenderedScore, ScoreDoc } from '../musi
 interface ScorePaperProps {
   doc: ScoreDoc;
   score: RenderedScore;
+  readonly?: boolean;
   selectedId: string | null;
   playStartId: string | null;
   playingId: string | null;
   slurStartId: string | null;
   onSelectNote: (note: RenderedNote) => void;
+  onSelectBarline: (barlineId: string) => void;
   onSelectLineEnd: (lineIndex: number) => void;
 }
 
@@ -24,6 +26,7 @@ function NoteGlyph({
   isPlaying,
   isSlurStart,
   insideBeam,
+  beamLevel,
   onClick,
 }: {
   note: RenderedNote;
@@ -32,10 +35,12 @@ function NoteGlyph({
   isPlaying: boolean;
   isSlurStart: boolean;
   insideBeam: boolean;
+  beamLevel: number;
   onClick: () => void;
 }) {
   const upperDots = note.octaveDots > 0 ? note.octaveDots : 0;
   const lowerDots = note.octaveDots < 0 ? Math.abs(note.octaveDots) : 0;
+  const extraUnderlines = insideBeam ? Math.max(0, note.underlines - beamLevel) : note.underlines;
 
   return (
     <button
@@ -70,12 +75,11 @@ function NoteGlyph({
         {note.dots > 0 && <span className="sp-aug-dot" aria-hidden="true" />}
       </span>
 
-      {/* 单音自身的减时线；连梁组内则只留占位，由整组画一整根不断开的横线！ */}
+      {/* 单音画完整减时线；连梁组内保留公共横线占位，若自身层数更高（如 1/4拍 混 1/2拍）补短减时线 */}
       <span className="sp-under-area" aria-hidden="true">
-        {!insideBeam &&
-          Array.from({ length: note.underlines }).map((_, i) => (
-            <i key={i} className="sp-uline" />
-          ))}
+        {Array.from({ length: extraUnderlines }).map((_, i) => (
+          <i key={i} className="sp-uline" />
+        ))}
       </span>
 
       <span className="sp-lower-dots" aria-hidden="true">
@@ -87,45 +91,69 @@ function NoteGlyph({
   );
 }
 
-function BarlineGlyph({ kind }: { kind: BarlineKind }) {
-  if (kind === '||') {
-    return (
-      <span className="sp-barline is-double" aria-hidden="true">
+function BarlineGlyph({
+  id,
+  kind,
+  isSelected,
+  readonly,
+  onClick,
+}: {
+  id: string;
+  kind: BarlineKind;
+  isSelected: boolean;
+  readonly: boolean;
+  onClick: () => void;
+}) {
+  const cls = `sp-barline ${kind === '||' ? 'is-double' : kind === '|]' ? 'is-final' : ''} ${isSelected ? 'is-selected' : ''} ${readonly ? 'is-readonly' : ''}`.trim();
+  const inner =
+    kind === '||' ? (
+      <>
         <i className="thin" />
         <i className="thin" />
-      </span>
-    );
-  }
-  if (kind === '|]') {
-    return (
-      <span className="sp-barline is-final" aria-hidden="true">
+      </>
+    ) : kind === '|]' ? (
+      <>
         <i className="thin" />
         <i className="thick" />
-      </span>
-    );
-  }
-  if (kind === '|:') {
-    return (
-      <span className="sp-barline" aria-hidden="true">
+      </>
+    ) : kind === '|:' ? (
+      <>
         <i className="thick" />
         <i className="thin" />
         <span className="dots"><b /><b /></span>
-      </span>
-    );
-  }
-  if (kind === ':|') {
-    return (
-      <span className="sp-barline" aria-hidden="true">
+      </>
+    ) : kind === ':|' ? (
+      <>
         <span className="dots"><b /><b /></span>
         <i className="thin" />
         <i className="thick" />
-      </span>
-    );
-  }
-  return (
-    <span className="sp-barline" aria-hidden="true">
+      </>
+    ) : (
       <i className="thin" />
-    </span>
+    );
+
+  if (readonly) {
+    return (
+      <span data-barline-id={id} className={cls} aria-hidden="true">
+        {inner}
+      </span>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      data-barline-id={id}
+      className={cls}
+      aria-label="小节线"
+      title="点此选中小节线，可切换样式或在此后插音"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+    >
+      {inner}
+    </button>
   );
 }
 
@@ -133,18 +161,20 @@ function BarlineGlyph({ kind }: { kind: BarlineKind }) {
 export function ScorePaper({
   doc,
   score,
+  readonly = false,
   selectedId,
   playStartId,
   playingId,
   slurStartId,
   onSelectNote,
+  onSelectBarline,
   onSelectLineEnd,
 }: ScorePaperProps) {
   const paperRef = useRef<HTMLDivElement | null>(null);
   const [slurPaths, setSlurPaths] = useState<SlurPath[]>([]);
   const [num = '4', den = '4'] = doc.timeSignature.split('/');
 
-  // 根据音符真实屏幕位置画跨音符/跨小节圆滑弧线
+  // 根据音符真实屏幕位置画跨音符/跨小节/跨行圆滑弧线，并自动避让高音点
   useLayoutEffect(() => {
     const computeSlurs = () => {
       const container = paperRef.current;
@@ -152,26 +182,52 @@ export function ScorePaper({
       const cRect = container.getBoundingClientRect();
       const paths: SlurPath[] = [];
 
+      const getAnchor = (noteId: string) => {
+        const noteEl = container.querySelector(`[data-note-id="${noteId}"]`) as HTMLElement | null;
+        if (!noteEl) return null;
+        const digitEl = noteEl.querySelector('.sp-digit') as HTMLElement | null;
+        if (!digitEl) return null;
+        const dRect = digitEl.getBoundingClientRect();
+        const dots = noteEl.querySelectorAll('.sp-upper-dots i');
+        let topY = dRect.top - cRect.top - 2;
+        if (dots.length > 0) {
+          const topDotRect = dots[0].getBoundingClientRect();
+          topY = topDotRect.top - cRect.top - 4;
+        }
+        return {
+          x: dRect.left + dRect.width / 2 - cRect.left,
+          y: topY,
+        };
+      };
+
       for (const nt of score.allNotes) {
         if (!nt.slurToId) continue;
-        const fromEl = container.querySelector(`[data-note-id="${nt.id}"] .sp-digit`) as HTMLElement | null;
-        const toEl = container.querySelector(`[data-note-id="${nt.slurToId}"] .sp-digit`) as HTMLElement | null;
-        if (!fromEl || !toEl) continue;
+        const target = score.allNotes.find((x) => x.id === nt.slurToId);
+        if (!target) continue;
+        const from = getAnchor(nt.id);
+        const to = getAnchor(target.id);
+        if (!from || !to) continue;
 
-        const r1 = fromEl.getBoundingClientRect();
-        const r2 = toEl.getBoundingClientRect();
-        const x1 = r1.left + r1.width / 2 - cRect.left;
-        const y1 = r1.top - cRect.top - 2;
-        const x2 = r2.left + r2.width / 2 - cRect.left;
-        const y2 = r2.top - cRect.top - 2;
-        if (Math.abs(y1 - y2) > 20) continue;
-
-        const mx = (x1 + x2) / 2;
-        const peakY = Math.min(y1, y2) - Math.min(24, Math.max(15, (x2 - x1) * 0.24));
-        paths.push({
-          key: `${nt.id}-${nt.slurToId}`,
-          d: `M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${mx.toFixed(1)} ${peakY.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`,
-        });
+        if (nt.lineIndex === target.lineIndex && Math.abs(from.y - to.y) <= 28) {
+          const mx = (from.x + to.x) / 2;
+          const peakY = Math.min(from.y, to.y) - Math.min(24, Math.max(15, (to.x - from.x) * 0.24));
+          paths.push({
+            key: `${nt.id}-${nt.slurToId}`,
+            d: `M ${from.x.toFixed(1)} ${from.y.toFixed(1)} Q ${mx.toFixed(1)} ${peakY.toFixed(1)} ${to.x.toFixed(1)} ${to.y.toFixed(1)}`,
+          });
+        } else {
+          // 跨行/换行折返弧线：拆成柔和的右出半弧与左入半弧，不贴边竖折
+          const outX = Math.min(cRect.width - 16, from.x + 28);
+          paths.push({
+            key: `${nt.id}-${nt.slurToId}-out`,
+            d: `M ${from.x.toFixed(1)} ${from.y.toFixed(1)} Q ${((from.x + outX) / 2).toFixed(1)} ${(from.y - 12).toFixed(1)} ${outX.toFixed(1)} ${(from.y - 2).toFixed(1)}`,
+          });
+          const inX = Math.max(16, to.x - 28);
+          paths.push({
+            key: `${nt.id}-${nt.slurToId}-in`,
+            d: `M ${inX.toFixed(1)} ${(to.y - 2).toFixed(1)} Q ${((inX + to.x) / 2).toFixed(1)} ${(to.y - 12).toFixed(1)} ${to.x.toFixed(1)} ${to.y.toFixed(1)}`,
+          });
+        }
       }
       setSlurPaths(paths);
     };
@@ -237,15 +293,25 @@ export function ScorePaper({
             >
               {line.segments.map((seg) => {
                 if (seg.kind === 'barline') {
-                  return <BarlineGlyph key={seg.id} kind={seg.barline} />;
+                  return (
+                    <BarlineGlyph
+                      key={seg.id}
+                      id={seg.id}
+                      kind={seg.barline}
+                      isSelected={selectedId === seg.id}
+                      readonly={readonly}
+                      onClick={() => onSelectBarline(seg.id)}
+                    />
+                  );
                 }
 
                 if (seg.kind === 'beam') {
                   const trailingDashes = seg.notes[seg.notes.length - 1]?.dashes ?? 0;
                   const lastNoteId = seg.notes[seg.notes.length - 1]?.id;
+                  const maxLevel = Math.max(seg.beamLevel, ...seg.notes.map((n) => n.underlines));
                   return (
                     <span key={seg.id} className="sp-single-cluster">
-                      <span className={`sp-beam-group level-${seg.beamLevel}`}>
+                      <span className={`sp-beam-group level-${seg.beamLevel} max-${maxLevel}`}>
                         <span className="sp-beam-notes">
                           {seg.notes.map((nt) => (
                             <NoteGlyph
@@ -256,11 +322,12 @@ export function ScorePaper({
                               isPlaying={playingId === nt.id}
                               isSlurStart={slurStartId === nt.id}
                               insideBeam
+                              beamLevel={seg.beamLevel}
                               onClick={() => onSelectNote(nt)}
                             />
                           ))}
                         </span>
-                        {/* 整组共用一整根不断开的水平减时线！ */}
+                        {/* 整组共用一整根不断开的公共水平减时线 */}
                         <span className={`sp-beam-bars level-${seg.beamLevel}`} aria-hidden="true">
                           {Array.from({ length: seg.beamLevel }).map((_, i) => (
                             <i key={i} />
@@ -289,6 +356,7 @@ export function ScorePaper({
                       isPlaying={playingId === seg.id}
                       isSlurStart={slurStartId === seg.id}
                       insideBeam={false}
+                      beamLevel={0}
                       onClick={() => onSelectNote(seg)}
                     />
                     {Array.from({ length: seg.dashes }).map((_, dIdx) => (

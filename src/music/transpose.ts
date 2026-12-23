@@ -49,6 +49,10 @@ const KEY_SEMITONE: Record<KeySignature, number> = {
   B: 11,
 };
 
+export function isValidKeySignature(value: unknown): value is KeySignature {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(KEY_SEMITONE, value);
+}
+
 const MAJOR_SCALE = [0, 2, 4, 5, 7, 9, 11];
 const MIDDLE_C_MIDI = 72; // 无点中音 1 = C5
 

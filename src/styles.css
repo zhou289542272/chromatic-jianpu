@@ -367,9 +367,42 @@ button {
   font-size: 12px;
   color: var(--ink-soft);
 }
-.kp-mini-btn:hover {
+.kp-mini-btn:hover:not(:disabled) {
   background: var(--accent-bg);
   color: var(--ink);
+}
+.kp-mini-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.kp-mini-btn.is-selected {
+  background: #111111;
+  border-color: #111111;
+  color: #ffffff;
+}
+
+.kp-oct-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+.kp-oct-reset {
+  border: none;
+  background: transparent;
+  color: #2563eb;
+  font-size: 11.5px;
+  padding: 0 2px;
+}
+.kp-oct-reset:hover {
+  text-decoration: underline;
+}
+
+.kp-barline-picker {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
 }
 
 /* 大数字按键 */
@@ -386,12 +419,6 @@ button {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 6px;
-}
-
-.kp-grid-5 {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 5px;
 }
 
 .kp-grid-3 {
@@ -619,6 +646,11 @@ button {
   align-items: flex-start;
 }
 
+.sp-beam-group.level-1.max-2 .sp-note.in-beam .sp-under-area {
+  padding-top: 4.3px;
+  min-height: 9px;
+}
+
 .sp-beam-group.level-2 .sp-under-area {
   min-height: 9px;
 }
@@ -798,10 +830,26 @@ button {
 .sp-barline {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 2.5px;
   height: 30px;
-  margin: 10px 8px 0;
+  margin: 10px 4px 0;
+  padding: 0 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
   flex-shrink: 0;
+  transition: background 0.1s ease;
+}
+.sp-barline:hover:not(.is-readonly) {
+  background: #f2f2f2;
+}
+.sp-barline.is-readonly {
+  cursor: default;
+}
+.sp-barline.is-selected {
+  box-shadow: inset 0 0 0 1.5px var(--select-ring);
+  background: rgba(37, 99, 235, 0.06);
 }
 .sp-barline .thin {
   width: 1.2px;
@@ -860,8 +908,10 @@ button {
   font-size: 16px;
 }
 
-.modal-new-btn {
-  width: 100%;
+.modal-actions-row {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 8px;
 }
 
 .modal-list {
@@ -916,13 +966,27 @@ button {
   color: var(--ink-muted);
 }
 
+.modal-export {
+  border: none;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 12px;
+  padding: 12px 10px;
+  white-space: nowrap;
+}
+.modal-export:hover {
+  background: #f2f2f2;
+  color: var(--ink);
+}
+
 .modal-del {
   border: none;
   border-left: 1px solid var(--border);
   background: transparent;
   color: var(--ink-muted);
   font-size: 12px;
-  padding: 12px;
+  padding: 12px 10px;
   white-space: nowrap;
 }
 .modal-del:hover,
@@ -1009,7 +1073,8 @@ button {
   .sp-note.is-selected,
   .sp-note.is-play-start,
   .sp-note.is-playing,
-  .sp-note.is-slur-start {
+  .sp-note.is-slur-start,
+  .sp-barline.is-selected {
     box-shadow: none !important;
     background: transparent !important;
   }
